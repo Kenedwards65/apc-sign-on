@@ -31,6 +31,17 @@ Nothing is uploaded: the roster is read in the browser.
 - The roster TOTAL row is used as a cross-check.
 - Bracketed nicknames are removed from names: "Ben (Nnaekezie) Ndenojuo" -> "Ben Ndenojuo".
 
+## Reports (added)
+Click **Reports** after loading a roster. Same five reports as the original analyser:
+- **Individual Roster**: one or more projects, one row per person, one column per day, with work/travel days and hours.
+- **Project Workforce**: everyone on a project, people as rows, dates as columns.
+- **Hours Summary**: work and travel hours per person, period total or day by day.
+- **Trade Report**: headcount by trade, period total or day by day.
+- **Fatigue Report**: workers with more consecutive work/travel days than the limit (14, 10 or 21). Fly Out ends a run without counting; Fly In counts as day 1. Scans 60 days before the start date so runs already under way are caught.
+
+Each report can be exported to Excel, CSV or PDF. Hours use 10.5 hrs per day, as in the original.
+Difference from the original: Individual, Hours and Trade reports only list people who worked or travelled in the date range (the original listed everyone on the project with blank days).
+
 ## Not carried over
 - Shared roster in JSONBin and the admin PIN upload. Each user loads their own file.
 - Word (.docx) output. PDF, Excel and print page cover the same sheet.

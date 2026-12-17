@@ -6,6 +6,7 @@
 <title>APC Sign-On Sheet Generator</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;background:#0f172a;color:#e2e8f0;font-size:14px}
@@ -43,6 +44,23 @@ td,th{border:1px solid #334155;padding:4px 6px;text-align:left}
 th{background:#1e293b;color:#cbd5e1}
 .muted{color:#64748b}
 .hide{display:none}
+.rcard{display:block;width:100%;text-align:left;margin-bottom:10px;padding:14px 16px;background:#0a0f1a;border:1px solid #334155;border-radius:10px;color:#e2e8f0;cursor:pointer}
+.rcard:hover{border-color:#3b82f6}
+.rcard b{display:block;font-size:14px;margin-bottom:3px}
+.rcard span{font-size:12px;color:#94a3b8}
+.tblwrap{overflow:auto;max-height:65vh;border:1px solid #1e293b;border-radius:8px}
+.tblwrap table td,.tblwrap table th{white-space:nowrap}
+.num{text-align:right}
+.s-work{background:#0f2b1f;color:#6ee7b7}
+.s-travel{background:#2a1f0f;color:#fcd34d}
+.s-rnr{background:#1e1b4b;color:#c4b5fd}
+.s-sick{background:#3b0d0d;color:#fca5a5}
+.s-leave{background:#1f2937;color:#fde68a}
+.s-other{color:#94a3b8}
+.metric{display:inline-block;margin:0 14px 10px 0}
+.metric b{display:block;font-size:18px;color:#f1f5f9}
+.metric span{font-size:11px;color:#64748b;text-transform:uppercase}
+select[multiple]{width:100%;min-height:200px;background:#0a0f1a;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:6px}
 </style>
 </head>
 <body>
@@ -50,6 +68,7 @@ th{background:#1e293b;color:#cbd5e1}
   <h1>APC Sign-On Sheet Generator</h1>
   <div class="sub">Roster file in, printable daily sign-on sheets out. Nothing is uploaded anywhere: the roster is read in this browser.</div>
   <div class="steps" id="steps"></div>
+  <div id="modes"></div>
   <div id="err"></div>
   <div id="app"></div>
 </div>
@@ -62,6 +81,7 @@ const SIGN_OFF_ORANGE = [230,177,125];
 const IGNORE_SHEET = /sub|leave|cycle|template|rehire|onboard|hidden|matrix|legend|insight|analysis|pip|sheet3|currently/i;
 
 const S = {
+  app: 'signon',         // signon | reports
   step: 1,
   roster: null,          // parsed roster: {fileName, sheets:[{name,type,people,dates,totals}], warnings:[]}
   projects: [],          // selected project codes
@@ -125,7 +145,7 @@ function parseSheet(raw, name, type){
   if (hRow < 0) return null;
   // Column map: search the header rows above the data.
   const top = Math.max(0, Math.min(hRow, dRow)), bottom = Math.max(hRow, dRow);
-  const col = { project:-1, last:-1, first:-1, phone:-1, role:-1, no:-1 };
+  const col = { project:-1, last:-1, first:-1, phone:-1, role:-1, no:-1, area:-1 };
   for (let r=top; r<=bottom; r++){
     (raw[r]||[]).forEach((v,c)=>{
       const h = clean(v).toLowerCase();
@@ -135,6 +155,7 @@ function parseSheet(raw, name, type){
       if (col.phone<0 && /phone|mobile/.test(h)) col.phone = c;
       if (col.role<0 && /^(role|title)$/.test(h)) col.role = c;
       if (col.no<0 && /^no$/.test(h)) col.no = c;
+      if (col.area<0 && /^area/.test(h)) col.area = c;
     });
   }
   if (col.project<0 || col.last<0 || col.first<0) return null;
@@ -169,6 +190,7 @@ function parseSheet(raw, name, type){
       first: titleCase(first.replace(/\s*\(.*?\)\s*/g,' ').trim()),
       phone: col.phone>=0 ? clean(row[col.phone]).replace(/ /g,'') : '',
       role: col.role>=0 ? clean(row[col.role]) : '',
+      area: col.area>=0 ? clean(row[col.area]) : '',
       type, days,
     });
   }
@@ -247,6 +269,8 @@ function renderSteps(){
 function go(n){ S.step=n; showErr(''); render(); }
 
 function render(){
+  renderModes();
+  if (S.app==='reports' && S.roster) { renderReports(); return; }
   renderSteps();
   const app = document.getElementById('app');
   if (S.step===1) app.innerHTML = viewRoster();
@@ -638,6 +662,385 @@ function wire(){
   document.querySelectorAll('input[data-t]').forEach(el=>el.onchange=()=>{ S.travel[el.dataset.t]=el.checked; });
   const sd=$('sd'); if (sd) sd.oninput=()=>{ S.start=sd.value; };
   const ed=$('ed'); if (ed) ed.oninput=()=>{ S.end=ed.value; };
+}
+
+// ============ REPORTS (ported from the original roster analyser) ============
+const HRS = 10.5;
+const TRAVEL_RE = /fly[\s\-]*(in|out)|dri[\s\-]*(in|out)|drive[\s\-]*(in|out)|dve[\s\-]*(in|out)|\btravel\b/i;
+const RNR_RE = /^(rnr|r&r|rr\d*|r'n'r)$/i;
+const LEAVE_RE = /^(a\/l|annual|compassionate|c\/l|maternity|paternity|parental|leave)/i;
+const SICK_RE = /^(sick|illness|medical|injury|fatigue|fatigue day)/i;
+const TRAINING_RE = /^(training|4wd training|s26|aveling|avelling|resit)/i;
+const AVAIL_RE = /^(avail|available|not available|dna|no show|cancelled|resigned)/i;
+const LOC_RE = /^(bs1|bs2|wpv|wr|billabong|brockman|mesa|camp\s*\d|convo\s*\d|conv\s*\d|singer|tarcutta|monarto|dinawan|kumarina|pyramid|argyle|winu|burnt.gully|whites.cliffs|santos|stage|singers|in\s*bs|go\s*to)$/i;
+const R = { type:'individual', roster:'both', projects:[], project:'', people:[], trades:[], from:'', to:'', out:'total', threshold:14, fatProj:'ALL', rstep:'menu', result:null, err:'' };
+const r1 = n => Math.round(n*10)/10;
+const byName = (a,b) => a.name.localeCompare(b.name);
+
+function classifyDay(v){
+  if (v==null) return {type:'blank',label:''};
+  const s = String(v).trim();
+  if (!s || s==='0' || s==='\xa0' || s==='???') return {type:'blank',label:''};
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return {type:'blank',label:''};
+  if (TRAVEL_RE.test(s)) return {type:'travel',label:'Travel'};
+  if (/^\d+$/.test(s)){ const n=parseInt(s,10); if (n>=1 && n<=50) return {type:'work',label:'Day '+n}; }
+  if (LOC_RE.test(s)) return {type:'work',label:s};
+  if (RNR_RE.test(s)) return {type:'rnr',label:'RnR'};
+  if (LEAVE_RE.test(s)) return {type:'leave',label:'Leave'};
+  if (SICK_RE.test(s)) return {type:'sick',label:'Sick'};
+  if (TRAINING_RE.test(s)) return {type:'training',label:'Training'};
+  if (AVAIL_RE.test(s)) return {type:'available',label:'Available'};
+  return {type:'other',label:s.length>20?s.slice(0,18)+'…':s};
+}
+function repDateLabel(iso){ return new Date(iso+'T00:00:00').toLocaleDateString('en-AU',{day:'2-digit',month:'short',year:'2-digit'}); }
+function repDayName(iso){ return new Date(iso+'T00:00:00').toLocaleDateString('en-AU',{weekday:'short'}); }
+function repDates(from,to){
+  const out=[]; const d=new Date(from+'T00:00:00'), e=new Date(to+'T00:00:00');
+  while (d<=e){ out.push(isoOf(d)); d.setDate(d.getDate()+1); }
+  return out;
+}
+// Everyone in the loaded roster, flattened, filtered by the report roster choice.
+function repPool(){
+  const out=[];
+  if (!S.roster) return out;
+  for (const sh of S.roster.sheets){
+    if (R.roster!=='both' && sh.type.toLowerCase()!==R.roster) continue;
+    for (const p of sh.people){
+      if (/^total/i.test(p.first) || /^total/i.test(p.last)) continue;
+      out.push({ name:(p.first+' '+p.last).trim(), first:p.first, last:p.last, project:p.project, role:p.role, area:p.area||'', days:p.days });
+    }
+  }
+  return out;
+}
+function repProjects(pool){ return [...new Set(pool.map(p=>p.project))].sort(); }
+function repRoles(pool){ return [...new Set(pool.filter(p=>p.project===R.project).map(p=>p.role))].sort(); }
+// Selected people, or everyone in the list when none are picked (original behaviour).
+function repChosen(all){ const pick = R.people.filter(n=>all.includes(n)); return pick.length ? pick : all; }
+function repMerge(list, keyFn){
+  const m={};
+  list.forEach(p=>{
+    const k=keyFn(p);
+    if (!m[k]) m[k]={name:p.name, role:p.role, area:p.area, days:{}};
+    Object.assign(m[k].days, p.days);
+  });
+  return Object.values(m);
+}
+const isActive = (v)=>{ const t=classifyDay(v).type; return t==='work'||t==='travel'; };
+const cellWork = (v)=>classifyDay(v).type==='work';
+
+function repIndividual(pool, dates){
+  const map={};
+  R.projects.forEach(proj=>{
+    pool.filter(p=>p.project===proj && repChosen(pool.filter(q=>q.project===proj).map(q=>q.name)).includes(p.name)).forEach(p=>{
+      if (!map[p.name]) map[p.name]={name:p.name, role:p.role, projects:[], days:{}};
+      const m=map[p.name];
+      if (!m.projects.includes(proj)) m.projects.push(proj);
+      Object.keys(p.days).forEach(d=>{
+        const inc={val:p.days[d], proj}; const ex=m.days[d];
+        if (!ex) { m.days[d]=inc; return; }
+        const ic=classifyDay(inc.val).type, ec=classifyDay(ex.val).type;
+        if ((ic==='work'||ic==='travel') && ec!=='work' && ec!=='travel') m.days[d]=inc;
+      });
+    });
+  });
+  // Only people with work or travel in the date range (the original listed everyone on the project).
+  const people=Object.values(map).filter(p=>dates.some(d=>p.days[d] && isActive(p.days[d].val))).sort(byName);
+  if (!people.length) return {error:'No work or travel days for the selected people in this date range.'};
+  const ds=dates.filter(d=>people.some(p=>p.days[d] && classifyDay(p.days[d].val).type!=='blank'));
+  let tw=0, tt=0;
+  const headers=['Name','Role','Projects',...ds.map(repDateLabel),'Work days','Work hrs','Travel days','Travel hrs','Total hrs'];
+  const rows=people.map(p=>{
+    let wd=0, td=0;
+    const cells=ds.map(d=>{
+      const e=p.days[d]; if (!e) return '';
+      const c=classifyDay(e.val);
+      if (c.type==='work'){ wd++; return e.proj||e.val; }
+      if (c.type==='travel') td++;
+      return e.val;
+    });
+    tw+=wd; tt+=td;
+    return [p.name, p.role, p.projects.join(', '), ...cells, wd, r1(wd*HRS), td, r1(td*HRS), r1((wd+td)*HRS)];
+  });
+  const totals=['TOTALS','','', ...ds.map(d=>{ const n=people.filter(p=>p.days[d] && isActive(p.days[d].val)).length; return n?n+' active':''; }), tw, r1(tw*HRS), tt, r1(tt*HRS), r1((tw+tt)*HRS)];
+  rows.push(totals);
+  return { title:'Individual Roster — '+R.projects.join(', '), meta:people.length+' people · '+R.from+' to '+R.to+' · '+ds.length+' days · 10.5 hrs/day',
+    headers, rows, dateStart:3, dateEnd:3+ds.length,
+    metrics:[['Work days',tw],['Work hours',r1(tw*HRS)],['Travel days',tt],['Travel hours',r1(tt*HRS)],['Total hours',r1((tw+tt)*HRS)],['People',people.length]] };
+}
+
+function repWorkforce(pool, dates){
+  const names=pool.filter(p=>p.project===R.project).map(p=>p.name);
+  const chosen=repChosen([...new Set(names)]);
+  const merged=repMerge(pool.filter(p=>p.project===R.project && chosen.includes(p.name)), p=>p.name);
+  const people=merged.filter(p=>dates.some(d=>isActive(p.days[d]))).sort(byName);
+  if (!people.length) return {error:'No work or travel days for the selected people in this date range.'};
+  let wd=0, td=0;
+  const rows=people.map(p=>[p.name, p.role, p.area, ...dates.map(d=>{ const v=p.days[d]||''; const t=classifyDay(v).type; if (t==='work') wd++; if (t==='travel') td++; return v; })]);
+  return { title:'Project Workforce — '+R.project, meta:people.length+' people · '+R.from+' to '+R.to+' · '+dates.length+' days',
+    headers:['Name','Role','Area',...dates.map(repDateLabel)], rows, dateStart:3, dateEnd:3+dates.length,
+    metrics:[['Work days',wd],['Work hours',r1(wd*HRS)],['Travel days',td],['Travel hours',r1(td*HRS)]] };
+}
+
+function repHours(pool, dates){
+  const names=[...new Set(pool.filter(p=>p.project===R.project).map(p=>p.name))];
+  const chosen=repChosen(names);
+  const people=repMerge(pool.filter(p=>p.project===R.project && chosen.includes(p.name)), p=>p.name)
+    .filter(p=>dates.some(d=>isActive(p.days[d]))).sort(byName);
+  if (!people.length) return {error:'No work or travel days for the selected people in this date range.'};
+  if (R.out==='total'){
+    let tW=0, tT=0;
+    const rows=people.map(p=>{
+      let wd=0, td=0;
+      dates.forEach(d=>{ const t=classifyDay(p.days[d]).type; if (t==='work') wd++; if (t==='travel') td++; });
+      tW+=wd; tT+=td;
+      return [p.name, p.role, p.area, wd, r1(wd*HRS), td, r1(td*HRS), wd+td, r1((wd+td)*HRS)];
+    });
+    rows.push(['TOTAL','','',tW,r1(tW*HRS),tT,r1(tT*HRS),tW+tT,r1((tW+tT)*HRS)]);
+    return { title:'Hours Summary — '+R.project, meta:people.length+' people · '+R.from+' to '+R.to,
+      headers:['Name','Role','Area','Work days','Work hours','Travel days','Travel hours','Total days','Total hours'], rows,
+      metrics:[['Work hours',r1(tW*HRS)],['Travel hours',r1(tT*HRS)],['Total hours',r1((tW+tT)*HRS)]] };
+  }
+  const headers=['Date','Day'];
+  people.forEach(p=>{ headers.push(p.name+' Work hrs'); headers.push(p.name+' Travel hrs'); });
+  headers.push('Daily work hrs','Daily travel hrs');
+  let TW=0, TT=0;
+  const rows=dates.map(d=>{
+    const row=[repDateLabel(d), repDayName(d)];
+    let dw=0, dt=0;
+    people.forEach(p=>{ const t=classifyDay(p.days[d]).type; const wh=t==='work'?HRS:0, th=t==='travel'?HRS:0; dw+=wh; dt+=th; row.push(wh?r1(wh):'', th?r1(th):''); });
+    TW+=dw; TT+=dt;
+    row.push(dw?r1(dw):'', dt?r1(dt):'');
+    return row;
+  });
+  rows.push(['TOTAL','', ...people.flatMap(()=>['','']), r1(TW), r1(TT)]);
+  return { title:'Hours Summary (Daily) — '+R.project, meta:people.length+' people · '+R.from+' to '+R.to,
+    headers, rows, metrics:[['Work hours',r1(TW)],['Travel hours',r1(TT)],['Total hours',r1(TW+TT)]] };
+}
+
+function repTrade(pool, dates){
+  const chosenRoles=R.trades.length ? R.trades : repRoles(pool);
+  const people=repMerge(pool.filter(p=>p.project===R.project && chosenRoles.includes(p.role)), p=>p.name+'||'+p.role)
+    .filter(p=>dates.some(d=>isActive(p.days[d]))).sort(byName);
+  if (!people.length) return {error:'No work or travel days for the selected trades in this date range.'};
+  const trades=[...new Set(people.map(p=>p.role))].sort();
+  if (R.out==='total'){
+    const tm={};
+    people.forEach(p=>{
+      if (!tm[p.role]) tm[p.role]={role:p.role, people:new Set(), wd:0, td:0};
+      tm[p.role].people.add(p.name);
+      dates.forEach(d=>{ const t=classifyDay(p.days[d]).type; if (t==='work') tm[p.role].wd++; if (t==='travel') tm[p.role].td++; });
+    });
+    const rows=Object.values(tm).sort((a,b)=>b.wd-a.wd).map(x=>[x.role, x.people.size, x.wd, r1(x.wd*HRS), x.td, r1(x.td*HRS), x.wd+x.td, r1((x.wd+x.td)*HRS)]);
+    const tW=rows.reduce((s,r)=>s+r[2],0), tT=rows.reduce((s,r)=>s+r[4],0);
+    rows.push(['TOTAL','',tW,r1(tW*HRS),tT,r1(tT*HRS),tW+tT,r1((tW+tT)*HRS)]);
+    return { title:'Trade Report — '+R.project, meta:trades.length+' trades · '+R.from+' to '+R.to,
+      headers:['Trade / Role','People rostered','Work days','Work hours','Travel days','Travel hours','Total days','Total hours'], rows,
+      metrics:[['Work hours',r1(tW*HRS)],['Travel hours',r1(tT*HRS)],['Total hours',r1((tW+tT)*HRS)]] };
+  }
+  const active=dates.filter(d=>people.some(p=>isActive(p.days[d])));
+  const tot=trades.map(()=>0);
+  const rows=active.map(d=>{
+    const row=[repDateLabel(d), repDayName(d)]; let rt=0;
+    trades.forEach((t,ti)=>{ const hc=people.filter(p=>p.role===t && isActive(p.days[d])).length; row.push(hc||''); tot[ti]+=hc; rt+=hc; });
+    row.push(rt||'');
+    return row;
+  });
+  const grand=tot.reduce((a,b)=>a+b,0);
+  rows.push(['TOTALS','',...tot.map(x=>x||''), grand||'']);
+  return { title:'Trade Report (Daily) — '+R.project, meta:trades.length+' trades · '+R.from+' to '+R.to+' · '+active.length+' active days',
+    headers:['Date','Day',...trades,'Total on site'], rows,
+    metrics:[['Active days',active.length],['Trades',trades.length],['Headcount days',grand]] };
+}
+
+// Consecutive-day fatigue check (same rules as the original). Fly Out ends a run without counting; Fly In is day 1.
+function repFatigue(pool){
+  const proj=R.fatProj;
+  const ppl=pool.filter(p=>proj==='ALL' || p.project===proj);
+  const merged={};
+  ppl.forEach(p=>{ const k=p.name+'||'+p.project; if (!merged[k]) merged[k]={name:p.name, project:p.project, role:p.role, days:{}}; Object.assign(merged[k].days,p.days); });
+  const people=Object.values(merged);
+  const rFrom=R.from, rTo=R.to;
+  const d0=new Date(rFrom+'T00:00:00'); d0.setDate(d0.getDate()-60);
+  const scanFrom=isoOf(d0);
+  const dateSet=new Set();
+  people.forEach(p=>Object.keys(p.days).forEach(d=>{ if (d>=scanFrom && d<=rTo) dateSet.add(d); }));
+  const allDates=[...dateSet].sort();
+  const FLY_OUT=/fly[\s\-]*(out)|dri[\s\-]*(out)|drive[\s\-]*(out)|dve[\s\-]*(out)/i;
+  const FLY_IN=/fly[\s\-]*(in)|dri[\s\-]*(in)|drive[\s\-]*(in)|dve[\s\-]*(in)/i;
+  function fc(raw){
+    if (!raw) return 'blank';
+    const s=String(raw).trim();
+    if (!s || s==='0' || s==='\xa0') return 'blank';
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return 'blank';
+    if (FLY_OUT.test(s) && !FLY_IN.test(s)) return 'flyout';
+    if (FLY_IN.test(s)) return 'work';
+    if (/^\d+$/.test(s) && +s>=1 && +s<=50) return 'work';
+    if (LOC_RE.test(s)) return 'work';
+    return 'break';
+  }
+  const breaches=[];
+  people.forEach(p=>{
+    if (/^total/i.test(p.name) || /^P[\w\-]+\s+/i.test(p.name)) return;
+    let run=0, start='', reported=false, idx=-1;
+    allDates.forEach(d=>{
+      const c=fc(p.days[d]||'');
+      if (c==='work'){
+        run++; if (run===1) start=d;
+        if (run===R.threshold+1 && !reported){
+          if (d>=rFrom && d<=rTo){ breaches.push({name:p.name, project:p.project, role:p.role, start, exceeded:d, total:run}); idx=breaches.length-1; }
+          reported=true;
+        }
+        if (reported && idx>=0) breaches[idx].total=run;
+      } else if (c==='flyout'){ run=0; start=''; reported=false; idx=-1; }
+      else { run=0; start=''; reported=false; idx=-1; }
+    });
+  });
+  breaches.sort((a,b)=> b.total!==a.total ? b.total-a.total : a.name.localeCompare(b.name));
+  const rows=breaches.map(b=>[b.name, b.project, b.role, repDateLabel(b.start), repDateLabel(b.exceeded), b.total, b.total-R.threshold]);
+  const projLabel=proj==='ALL'?'All projects':proj;
+  return { title:'Fatigue Report — '+projLabel, meta:breaches.length+' breach'+(breaches.length===1?'':'es')+' · threshold '+R.threshold+' consecutive days · '+rFrom+' to '+rTo+' · Fly Out not counted, Fly In = day 1',
+    headers:['Name','Project','Role','Run started','Threshold exceeded on','Total consecutive days','Days over limit'], rows,
+    empty: rows.length ? '' : 'No fatigue breaches detected for the selected project and date range ✓',
+    metrics:[['Breaches',breaches.length],['People affected',new Set(breaches.map(b=>b.name)).size],['Longest run',breaches.length?breaches[0].total:0],['Threshold',R.threshold]] };
+}
+
+function repRun(){
+  R.err='';
+  if (!R.from || !R.to){ R.err='Choose a start and end date.'; render(); return; }
+  if (R.to < R.from){ R.err='The end date is before the start date.'; render(); return; }
+  const pool=repPool();
+  const dates=repDates(R.from, R.to);
+  let res;
+  if (R.type==='individual') res=repIndividual(pool, dates);
+  else if (R.type==='workforce') res=repWorkforce(pool, dates);
+  else if (R.type==='hours') res=repHours(pool, dates);
+  else if (R.type==='trade') res=repTrade(pool, dates);
+  else res=repFatigue(pool);
+  R.result=res; R.rstep='result'; render();
+}
+
+// ---- screens ----
+function renderModes(){
+  const el=document.getElementById('modes');
+  if (!S.roster){ el.innerHTML=''; return; }
+  el.innerHTML = `<div class="opts" style="margin-bottom:12px"><div class="opt ${S.app==='signon'?'on':''}" onclick="setApp('signon')">Sign-on sheets</div><div class="opt ${S.app==='reports'?'on':''}" onclick="setApp('reports')">Reports</div></div>`;
+}
+function setApp(a){ S.app=a; if (a==='reports'){ R.rstep='menu'; R.result=null; } render(); }
+function renderReports(){
+  document.getElementById('steps').innerHTML='';
+  const app=document.getElementById('app');
+  if (R.rstep==='menu') app.innerHTML=repMenu();
+  else if (R.rstep==='select') app.innerHTML=repSelect();
+  else if (R.rstep==='dates') app.innerHTML=repDatesView();
+  else if (R.rstep==='result') app.innerHTML=repResultView();
+  const sel=document.getElementById('repPeople'); if (sel) sel.onchange=()=>{ R.people=[...sel.selectedOptions].map(o=>o.value); };
+  const tsel=document.getElementById('repTrades'); if (tsel) tsel.onchange=()=>{ R.trades=[...tsel.selectedOptions].map(o=>o.value); };
+  const dft=document.getElementById('repFrom'); if (dft) dft.onchange=()=>{ R.from=dft.value; };
+  const dtt=document.getElementById('repTo'); if (dtt) dtt.onchange=()=>{ R.to=dtt.value; };
+}
+const REPORTS = [
+  ['individual','Individual Roster','Day-by-day view for one or more people across projects, one row per person, one column per day.'],
+  ['workforce','Project Workforce','Everyone on a project in a roster-style grid: people as rows, dates as columns.'],
+  ['hours','Hours Summary','Work and travel hours per person over a period, total or day by day.'],
+  ['trade','Trade Report','How many of each trade are rostered on a project, by period total or day by day.'],
+  ['fatigue','Fatigue Report','Workers with more consecutive work and travel days than the limit (14 by default).'],
+];
+function repMenu(){
+  return `<div class="card"><h2>Reports</h2><div class="hint">Pick a report. Roster: ${esc(R.roster==='both'?'both':R.roster==='con'?'Construction':'Maintenance')}</div>
+    <div class="opts" style="margin-bottom:12px">${['both','con','mnt'].map(v=>`<div class="opt ${R.roster===v?'on':''}" onclick="setRep('roster','${v}')">${v==='both'?'Both rosters':v==='con'?'Construction':'Maintenance'}</div>`).join('')}</div>
+    ${REPORTS.map(([k,t,d])=>`<button class="rcard" onclick="repPick('${k}')"><b>${t}</b><span>${d}</span></button>`).join('')}</div>`;
+}
+function setRep(k,v){ R[k]=v; if (k==='roster'){ R.projects=[]; R.project=''; R.people=[]; R.trades=[]; } render(); }
+function repPick(t){ R.type=t; R.projects=[]; R.project=''; R.people=[]; R.trades=[]; R.result=null; R.err=''; R.rstep='select'; render(); }
+function repToggleProj(p){
+  if (R.type==='individual'){ const i=R.projects.indexOf(p); if (i>=0) R.projects.splice(i,1); else R.projects.push(p); R.projects.sort(); R.people=[]; }
+  else { R.project=p; R.people=[]; R.trades=[]; }
+  render();
+}
+function repSelect(){
+  const pool=repPool();
+  const projs=repProjects(pool);
+  const isInd=R.type==='individual', isFat=R.type==='fatigue';
+  const chips = projs.concat(isFat?['ALL']:[]).map(p=>{
+    const on = isInd ? R.projects.includes(p) : (isFat ? R.fatProj===p : R.project===p);
+    const label = p==='ALL' ? 'All projects' : p;
+    const act = isFat ? `repSetFatProj('${p}')` : `repToggleProj('${p}')`;
+    return `<div class="opt ${on?'on':''}" onclick="${act}">${label}</div>`;
+  }).join('');
+  let body='';
+  if (isFat){
+    body = `<div class="lbl">Maximum consecutive days before the flag</div><div class="opts">${[14,10,21].map(n=>`<div class="opt ${R.threshold===n?'on':''}" onclick="setRep('threshold',${n})">${n} days${n===14?' (default)':''}</div>`).join('')}</div>`;
+  } else if (R.type==='trade'){
+    const roles = R.project ? repRoles(pool) : [];
+    body = R.project ? `<div class="lbl">Trades / roles (none picked = all)</div><select id="repTrades" multiple>${roles.map(r=>`<option value="${esc(r)}" ${R.trades.includes(r)?'selected':''}>${esc(r)}</option>`).join('')}</select>` : '';
+  } else {
+    const base = isInd ? pool.filter(p=>R.projects.includes(p.project)) : pool.filter(p=>p.project===R.project);
+    const names=[...new Set(base.map(p=>p.name))].sort((a,b)=>a.localeCompare(b));
+    body = (isInd ? R.projects.length : R.project) ? `<div class="lbl">People (none picked = everyone${isInd?' in the chosen projects':''})</div><select id="repPeople" multiple>${names.map(n=>`<option value="${esc(n)}" ${R.people.includes(n)?'selected':''}>${esc(n)}</option>`).join('')}</select>` : '';
+  }
+  const ok = isFat ? true : (isInd ? R.projects.length>0 : !!R.project);
+  const title = isInd ? 'Choose projects (one or more)' : isFat ? 'Choose project' : 'Choose project';
+  return `<div class="card"><h2>${esc(REPORTS.find(r=>r[0]===R.type)[1])}</h2>
+    <div class="hint">${title}</div>
+    <div class="opts">${chips}</div>
+    ${body}
+    <div class="row"><button class="btn sec" onclick="R.rstep='menu';render()">← Reports</button><button class="btn" ${ok?'':'disabled'} onclick="R.rstep='dates';render()">Next →</button></div></div>`;
+}
+function repSetFatProj(p){ R.fatProj=p; render(); }
+function repDatesView(){
+  const isRange = true;
+  return `<div class="card"><h2>${esc(REPORTS.find(r=>r[0]===R.type)[1])}</h2>
+    <div class="hint">Choose the date range${R.type==='fatigue'?' (the check looks back 60 days before the start to catch runs already under way)':''}.</div>
+    ${R.err?'<div class="err">'+esc(R.err)+'</div>':''}
+    <div class="lbl">From</div><input type="date" id="repFrom" value="${esc(R.from)}">
+    <div class="lbl">To</div><input type="date" id="repTo" value="${esc(R.to)}">
+    ${(R.type==='hours'||R.type==='trade') ? `<div class="lbl">Output</div><div class="opts">
+      <div class="opt ${R.out==='total'?'on':''}" onclick="setRep('out','total')">Period total</div>
+      <div class="opt ${R.out==='daily'?'on':''}" onclick="setRep('out','daily')">Day by day</div></div>` : ''}
+    <div class="row"><button class="btn sec" onclick="R.rstep='select';render()">← Back</button><button class="btn grn" onclick="repRun()">Run report</button></div></div>`;
+}
+function repResultView(){
+  const r=R.result;
+  if (!r) return '';
+  if (r.error) return `<div class="card"><div class="err">${esc(r.error)}</div><div class="row"><button class="btn sec" onclick="R.rstep='dates';render()">← Back</button></div></div>`;
+  const cls=(ci,v)=>{
+    if (r.dateStart!==undefined && ci>=r.dateStart && ci<r.dateEnd){
+      if (typeof v==='string' && /^P[\w\-]+$/.test(v.trim())) return 's-work';
+      const t=classifyDay(v).type;
+      return t==='work'?'s-work':t==='travel'?'s-travel':t==='rnr'?'s-rnr':t==='sick'?'s-sick':t==='leave'?'s-leave':'s-other';
+    }
+    return typeof v==='number'?'num':'';
+  };
+  const head=r.headers.map(h=>`<th>${esc(h)}</th>`).join('');
+  const body=r.rows.map(row=>'<tr>'+row.map((v,ci)=>{
+    const c=cls(ci,v); return `<td class="${c}">${v==null?'':esc(v)}</td>`;
+  }).join('')+'</tr>').join('');
+  const mets=r.metrics.map(([l,v])=>`<div class="metric"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  return `<div class="card"><h2>${esc(r.title)}</h2><div class="hint">${esc(r.meta)}</div>
+    <div>${mets}</div>
+    ${r.empty?'<div class="ok">'+esc(r.empty)+'</div>':''}
+    <div class="tblwrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
+    <div class="row"><button class="btn sec" onclick="R.rstep='select';R.result=null;render()">← Change options</button>
+      <button class="btn sec" onclick="R.rstep='menu';R.result=null;render()">← Reports</button>
+      <button class="btn" onclick="repExport('xlsx')">Excel</button><button class="btn sec" onclick="repExport('csv')">CSV</button><button class="btn sec" onclick="repExport('pdf')">PDF</button></div></div>`;
+}
+function repExport(kind){
+  const r=R.result; if (!r || r.error) return;
+  const base=r.title.replace(/[^\w\- ]+/g,'').trim().replace(/ +/g,'_');
+  if (kind==='xlsx'){
+    const ws=XLSX.utils.aoa_to_sheet([[r.title],[r.meta],[],r.headers,...r.rows]);
+    const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Report'); XLSX.writeFile(wb, base+'.xlsx');
+  } else if (kind==='csv'){
+    const q=v=>{ const s=v==null?'':String(v); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
+    const txt=[r.headers,...r.rows].map(row=>row.map(q).join(',')).join('\r\n');
+    const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([txt],{type:'text/csv'})); a.download=base+'.csv'; a.click();
+  } else if (kind==='pdf'){
+    const doc=new window.jspdf.jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
+    doc.setFontSize(12); doc.text(r.title,10,10);
+    doc.setFontSize(9); doc.text(r.meta,10,16);
+    doc.autoTable({ startY:20, head:[r.headers], body:r.rows.map(row=>row.map(v=>v==null?'':v)), styles:{fontSize:6.5,cellPadding:1}, headStyles:{fillColor:[230,177,125],textColor:0} });
+    doc.save(base+'.pdf');
+  }
 }
 
 render();
