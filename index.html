@@ -214,7 +214,7 @@ function staffFor(roster, project, date, opts){
       list.push({ fn: p.first, sn: p.last, ph: p.phone, rl: p.role, sheet: sh.type, value: clean(v) });
     }
   }
-  list.sort((a,b)=> (a.sn+' '+a.fn).toLowerCase().localeCompare((b.sn+' '+b.fn).toLowerCase()));
+  list.sort((a,b)=> (a.fn+' '+a.sn).toLowerCase().localeCompare((b.fn+' '+b.sn).toLowerCase()));
   return list;
 }
 
@@ -357,7 +357,7 @@ function buildDays(){
       }
       checks.push({ project:pr, ...rosterCheck(S.roster, pr, d, {rosterType:S.rosterType}) });
     }
-    staff.sort((a,b)=>(a.sn+' '+a.fn).toLowerCase().localeCompare((b.sn+' '+b.fn).toLowerCase()));
+    staff.sort((a,b)=>(a.fn+' '+a.sn).toLowerCase().localeCompare((b.fn+' '+b.sn).toLowerCase()));
     const pmList = staff.filter(s=>isPM(s.rl)).map(s=>s.fn+' '+s.sn);
     const saList = staff.filter(s=>isSafety(s.rl)).map(s=>s.fn+' '+s.sn);
     days.push({ date:d, label:longDate(d), staff, checks, pmSuggest: pmList[0]||'', saSuggest: saList[0]||'' });
@@ -451,8 +451,11 @@ function drawPDFPage(doc, project, day, pm, sa, existing){
   }
   headerRow();
 
-  const rh=7.5, pageBot=297-8;
-  const minRows = day.staff.length + 6;
+  // Keep one page where possible: rows shrink (down to 4.5 mm, about 36 staff) as the staff list grows.
+  // Fixed blocks: title/header/declarations/column header (~59.5 mm) plus test and incident blocks (~22 mm).
+  const pageBot=297-8;
+  const minRows = day.staff.length + 3;
+  const rh = Math.max(4.5, Math.min(7.5, (pageBot-M-81.5-4)/(minRows+5)));
   for (let i=0;i<minRows;i++){
     if (y+rh>pageBot){ doc.addPage(); y=M; headerRow(); }
     const s = day.staff[i];
@@ -492,7 +495,7 @@ function drawPDFPage(doc, project, day, pm, sa, existing){
     y+=rh;
   }
 
-  if (y+6+6+rh*5+4>pageBot){ doc.addPage(); y=M; }
+  if (y+6+6+rh*2+4>pageBot){ doc.addPage(); y=M; }
   y+=2;
   doc.setFillColor(255,230,230); doc.setTextColor(238,0,0);
   doc.rect(M,y,CW,6,'FD'); doc.setFontSize(9); doc.setFont('helvetica','bold');
@@ -504,7 +507,7 @@ function drawPDFPage(doc, project, day, pm, sa, existing){
   doc.text('Title',(ix2+ix7)/2,y+4,{align:'center'});
   doc.text('Reference Number',(ix7+ixR)/2,y+4,{align:'center'});
   y+=6;
-  for (let i=0;i<5;i++){
+  for (let i=0;i<2;i++){
     doc.rect(ix0,y,cx[2]-ix0,rh); doc.rect(ix2,y,ix7-ix2,rh); doc.rect(ix7,y,ixR-ix7,rh);
     doc.setFontSize(8); doc.text(String(i+1),(ix0+ix2)/2,y+rh/2+1,{align:'center'}); y+=rh;
   }
@@ -526,7 +529,7 @@ function buildXlsx(){
     rows.push([]);
     rows.push(['PERSONS PRESENT - I acknowledge and understand any site specific hazards and control measures that may affect me']);
     rows.push(['No.','Name','Signature Start','Phone','Position','BAC#','BAC Result','Signature Off','Time Sign Off']);
-    const n = Math.max(day.staff.length+6, 20);
+    const n = Math.max(day.staff.length+3, 20);
     for (let i=0;i<n;i++){
       const s = day.staff[i];
       rows.push([i+1, s?s.fn+' '+s.sn:'', '', s?s.ph:'', s?s.rl:'', '', '', '', '']);
@@ -542,7 +545,7 @@ function buildXlsx(){
 // ============ OUTPUT: PRINT PAGE ============
 function buildPrintHTML(){
   const pages = S.days.map(day=>{
-    const n = Math.max(day.staff.length+6, 20);
+    const n = Math.max(day.staff.length+3, 20);
     let rows='';
     for (let i=0;i<n;i++){
       const s=day.staff[i];
