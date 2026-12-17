@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>APC Sign-On Sheet Generator</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;background:#0f172a;color:#e2e8f0;font-size:14px}
+.wrap{max-width:960px;margin:0 auto;padding:24px 18px 60px}
+h1{font-size:20px;margin:0 0 2px;color:#f8fafc}
+.sub{color:#64748b;font-size:12px;margin-bottom:18px}
+.steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
+.step{font-size:12px;padding:5px 10px;border-radius:999px;background:#1e293b;color:#64748b}
+.step.active{background:#1d4ed8;color:#fff}
+.step.done{color:#86efac}
+.card{background:#111827;border:1px solid #1e293b;border-radius:12px;padding:22px;margin-bottom:14px}
+.card h2{font-size:16px;margin:0 0 4px;color:#f1f5f9}
+.card .hint{font-size:12px;color:#64748b;margin-bottom:14px}
+.lbl{font-size:11px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:.4px;margin:14px 0 6px}
+input[type=text]{width:100%;padding:9px 11px;border-radius:8px;border:1px solid #334155;background:#0a0f1a;color:#f1f5f9;font-size:14px}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opt{padding:7px 12px;border-radius:8px;border:1px solid #334155;background:#0a0f1a;color:#94a3b8;cursor:pointer;font-size:13px}
+.opt.on{background:#1d4ed8;border-color:#3b82f6;color:#fff}
+.chk{display:flex;align-items:center;gap:8px;margin:6px 0;cursor:pointer}
+.btn{padding:10px 18px;border-radius:8px;border:0;background:#1d4ed8;color:#fff;font-weight:600;cursor:pointer;font-size:14px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.sec{background:#1e293b;color:#cbd5e1;border:1px solid #334155}
+.btn.grn{background:#059669}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}
+.err{background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.35);color:#fca5a5;border-radius:8px;padding:10px 12px;margin:10px 0;font-size:13px}
+.warn{background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);color:#fcd34d;border-radius:8px;padding:10px 12px;margin:10px 0;font-size:13px}
+.ok{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.35);color:#6ee7b7;border-radius:8px;padding:10px 12px;margin:10px 0;font-size:13px}
+.tag{display:inline-block;background:#0f2040;border:1px solid #1e3a5f;border-radius:6px;padding:3px 8px;margin:3px;font-size:12px;color:#cbd5e1}
+.tag span{color:#64748b}
+.day{margin-top:12px}
+.day h3{font-size:14px;margin:0 0 4px;color:#f1f5f9}
+.drop{border:2px dashed #334155;border-radius:12px;padding:30px;text-align:center;color:#94a3b8}
+table{border-collapse:collapse;width:100%;font-size:12px}
+td,th{border:1px solid #334155;padding:4px 6px;text-align:left}
+th{background:#1e293b;color:#cbd5e1}
+.muted{color:#64748b}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>APC Sign-On Sheet Generator</h1>
+  <div class="sub">Roster file in, printable daily sign-on sheets out. Nothing is uploaded anywhere: the roster is read in this browser.</div>
+  <div class="steps" id="steps"></div>
+  <div id="err"></div>
+  <div id="app"></div>
+</div>
+
+<script>
+// ============ CONSTANTS ============
+// Names that mark a subcontractor by their role text (from the original generator).
+const SUB_KEYWORDS = ["dra tanks","fleurieu fire","fleurieu","fencewright","outback trees","dream courts","all seasons turf","mobe crete","crane corp","pilbara networks","wormald","pca comms","hedland harbour","radlink","nwmc","elite compliance","fuel -"];
+const SIGN_OFF_ORANGE = [230,177,125];
+const IGNORE_SHEET = /sub|leave|cycle|template|rehire|onboard|hidden|matrix|legend|insight|analysis|pip|sheet3|currently/i;
+
+const S = {
+  step: 1,
+  roster: null,          // parsed roster: {fileName, sheets:[{name,type,people,dates,totals}], warnings:[]}
+  projects: [],          // selected project codes
+  rosterType: 'both',    // con | mnt | both
+  subs: 'include',       // include | exclude | only
+  travel: { flyIn:false, flyInAM:false, flyOut:false, flyOutPM:false, driIn:false, driOut:false, f2f:false },
+  format: 'pdf',         // pdf | xlsx | html
+  mode: 'single',        // single | range
+  start: fmtDate(new Date()),
+  end: fmtDate(new Date()),
+  pm: '', sa: '',
+  days: null,            // [{date,label,staff,pm,sa,check}]
+};
+
+// ============ HELPERS ============
+function fmtDate(d){ return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear(); }
+function parseDMY(s){ const p=String(s||'').split('/').map(Number); if(p.length!==3||!p[0]||!p[1]||!p[2]) return null; const d=new Date(p[2],p[1]-1,p[0]); return isNaN(d)?null:d; }
+function isoOf(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function longDate(d){ const D=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; return D[d.getDay()]+' '+String(d.getDate()).padStart(2,'0')+' '+M[d.getMonth()]+' '+d.getFullYear(); }
+function clean(v){ return String(v==null?'':v).replace(/ /g,' ').replace(/\s+/g,' ').trim(); }
+function titleCase(s){ return (s===s.toUpperCase() && s.length>2) ? s[0]+s.slice(1).toLowerCase() : s; }
+function serialToIso(n){ const d=new Date(Date.UTC(1899,11,30)+Math.round(n)*86400000); return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0')+'-'+String(d.getUTCDate()).padStart(2,'0'); }
+function isSub(role){ const r=(role||'').toLowerCase(); return SUB_KEYWORDS.some(k=>r.includes(k)); }
+function isSafety(role){ return /safety/i.test(role||''); }
+function isPM(role){ const r=(role||'').toLowerCase(); return (r.includes('manager')||r.includes('supervisor')) && !r.includes('contract'); }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function showErr(m){ document.getElementById('err').innerHTML = m ? '<div class="err">'+esc(m)+'</div>' : ''; }
+
+// ============ ROSTER PARSING ============
+// Works from the header labels, not fixed column numbers, so a new roster
+// (new sheet names, moved columns) still reads correctly.
+function parseRosterWorkbook(wb, fileName){
+  const out = { fileName, sheets: [], warnings: [] };
+  for (const name of wb.SheetNames){
+    if (!/roster/i.test(name) || IGNORE_SHEET.test(name)) continue;
+    const type = /^con/i.test(name.trim()) ? 'Con' : /^mnt/i.test(name.trim()) ? 'Mnt' : null;
+    if (!type) continue;
+    const ws = wb.Sheets[name];
+    const raw = XLSX.utils.sheet_to_json(ws, { header:1, defval:null, raw:true });
+    const sh = parseSheet(raw, name, type);
+    if (sh) out.sheets.push(sh); else out.warnings.push('Could not find the header rows in "'+name+'".');
+  }
+  if (!out.sheets.length) out.warnings.push('No "Con Roster" or "Mnt Roster" sheet found in this file.');
+  return out;
+}
+
+function parseSheet(raw, name, type){
+  // Date row: the row with the most Excel date serials (40000-60000 = 2009-2064).
+  let dRow = -1, best = 0;
+  for (let r=0; r<Math.min(12, raw.length); r++){
+    const n = (raw[r]||[]).filter(v => typeof v==='number' && v>40000 && v<60000).length;
+    if (n > best){ best = n; dRow = r; }
+  }
+  if (dRow < 0 || best < 8) return null;
+  // Header row: the row holding "Last Name" and "First Name".
+  let hRow = -1;
+  for (let r=0; r<Math.min(12, raw.length); r++){
+    const cells = (raw[r]||[]).map(v => clean(v).toLowerCase());
+    if (cells.some(c=>/last\s*name|surname/.test(c)) && cells.some(c=>/first\s*name/.test(c))) { hRow = r; break; }
+  }
+  if (hRow < 0) return null;
+  // Column map: search the header rows above the data.
+  const top = Math.max(0, Math.min(hRow, dRow)), bottom = Math.max(hRow, dRow);
+  const col = { project:-1, last:-1, first:-1, phone:-1, role:-1, no:-1 };
+  for (let r=top; r<=bottom; r++){
+    (raw[r]||[]).forEach((v,c)=>{
+      const h = clean(v).toLowerCase();
+      if (col.project<0 && /^project$/.test(h)) col.project = c;
+      if (col.last<0 && /last\s*name|surname/.test(h)) col.last = c;
+      if (col.first<0 && /first\s*name/.test(h)) col.first = c;
+      if (col.phone<0 && /phone|mobile/.test(h)) col.phone = c;
+      if (col.role<0 && /^(role|title)$/.test(h)) col.role = c;
+      if (col.no<0 && /^no$/.test(h)) col.no = c;
+    });
+  }
+  if (col.project<0 || col.last<0 || col.first<0) return null;
+  // Day columns from the date row.
+  const dates = {};   // iso -> column index
+  (raw[dRow]||[]).forEach((v,c)=>{ if (typeof v==='number' && v>40000 && v<60000) dates[serialToIso(v)] = c; });
+  const people = [], totals = {};
+  for (let r = bottom+1; r < raw.length; r++){
+    const row = raw[r] || [];
+    const proj = clean(row[col.project]);
+    if (!proj || /^project$/i.test(proj)) continue;
+    const last = clean(row[col.last]), first = clean(row[col.first]);
+    // Total rows: record the day totals, never a person.
+    if (/total/i.test(first) || /total/i.test(last)){
+      const t = totals[proj] || (totals[proj] = {});
+      for (const iso in dates){ const v = row[dates[iso]]; if (typeof v==='number') t[iso] = v; }
+      continue;
+    }
+    if (!last && !first) continue;
+    // Section header rows, e.g. "P2424 FMG Marble Bar" in the surname column.
+    if (/^P[\w\-]+\s+/i.test(last)) continue;
+    const days = {};
+    for (const iso in dates){
+      const v = row[dates[iso]];
+      if (v==null) continue;
+      const s = clean(v);
+      if (s && s!=='0') days[iso] = s;
+    }
+    people.push({
+      project: proj,
+      last: titleCase(last.replace(/\s*\(.*?\)\s*/g,' ').trim()),
+      first: titleCase(first.replace(/\s*\(.*?\)\s*/g,' ').trim()),
+      phone: col.phone>=0 ? clean(row[col.phone]).replace(/ /g,'') : '',
+      role: col.role>=0 ? clean(row[col.role]) : '',
+      type, days,
+    });
+  }
+  return { name, type, people, dates, totals };
+}
+
+// ============ SHEET RULES ============
+// Day cell -> is the person on site (work day)? Also travel flags.
+function classifyCell(v){
+  const s = clean(v);
+  const isWork = /^\d+$/.test(s) && +s>=1 && +s<=50;
+  return {
+    work: isWork,
+    flyInAM: /(fly|dri)\s*in\s*am/i.test(s),
+    flyOutPM: /(fly|dri)\s*out\s*pm/i.test(s),
+    f2f: /^f2f$/i.test(s),
+    flyIn: /^(fly|dri(ve)?)\s*in(\s|$)/i.test(s) && !/am|pm/i.test(s),
+    flyOut: /^(fly|dri(ve)?)\s*out(\s|$)/i.test(s) && !/am|pm/i.test(s),
+    driIn: /^dri(ve)?\s*in(\s|$)/i.test(s) && !/am|pm/i.test(s),
+    driOut: /^dri(ve)?\s*out(\s|$)/i.test(s) && !/am|pm/i.test(s),
+  };
+}
+
+// Staff for one project on one date, after all the options.
+function staffFor(roster, project, date, opts){
+  const iso = isoOf(date), seen = new Set(), list = [];
+  for (const sh of roster.sheets){
+    if (opts.rosterType !== 'both' && sh.type.toLowerCase() !== opts.rosterType) continue;
+    for (const p of sh.people){
+      if (p.project !== project) continue;
+      const v = p.days[iso];
+      if (!v) continue;
+      const c = classifyCell(v);
+      const travelOK = (c.flyInAM && opts.travel.flyInAM) || (c.flyOutPM && opts.travel.flyOutPM) || (c.f2f && opts.travel.f2f) ||
+                       (c.flyIn && opts.travel.flyIn) || (c.flyOut && opts.travel.flyOut) || (c.driIn && opts.travel.driIn) || (c.driOut && opts.travel.driOut);
+      if (!c.work && !travelOK) continue;
+      const sub = isSub(p.role);
+      if (opts.subs === 'exclude' && sub) continue;
+      if (opts.subs === 'only' && !sub) continue;
+      const key = (p.first+' '+p.last).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ fn: p.first, sn: p.last, ph: p.phone, rl: p.role, sheet: sh.type, value: clean(v) });
+    }
+  }
+  list.sort((a,b)=> (a.sn+' '+a.fn).toLowerCase().localeCompare((b.sn+' '+b.fn).toLowerCase()));
+  return list;
+}
+
+// Cross-check against the roster's own TOTAL row (counts work-day people, no travel).
+function rosterCheck(roster, project, date, opts){
+  const iso = isoOf(date);
+  let expected = null, counted = 0, countedWithIn = 0;
+  for (const sh of roster.sheets){
+    if (opts.rosterType !== 'both' && sh.type.toLowerCase() !== opts.rosterType) continue;
+    const t = sh.totals[project];
+    if (t && t[iso] != null) expected = (expected||0) + t[iso];
+    // The TOTAL row sometimes includes fly-in days, so count those too and
+    // report the two numbers separately if they differ.
+    for (const p of sh.people) if (p.project===project && p.days[iso]) {
+      const c = classifyCell(p.days[iso]);
+      if (c.work) counted++;
+      else if (c.flyIn || c.driIn || c.flyInAM) countedWithIn++;
+    }
+  }
+  return { expected, counted, countedWithIn };
+}
+
+// ============ WIZARD ============
+const STEP_NAMES = ['Roster','Project','Options','Dates','Review','Generate'];
+function renderSteps(){
+  document.getElementById('steps').innerHTML = STEP_NAMES.map((n,i)=>{
+    const k=i+1; return '<div class="step '+(k===S.step?'active':k<S.step?'done':'')+'">'+k+'. '+n+'</div>';
+  }).join('');
+}
+function go(n){ S.step=n; showErr(''); render(); }
+
+function render(){
+  renderSteps();
+  const app = document.getElementById('app');
+  if (S.step===1) app.innerHTML = viewRoster();
+  else if (S.step===2) app.innerHTML = viewProject();
+  else if (S.step===3) app.innerHTML = viewOptions();
+  else if (S.step===4) app.innerHTML = viewDates();
+  else if (S.step===5) app.innerHTML = viewReview();
+  else if (S.step===6) app.innerHTML = viewGenerate();
+  wire();
+}
+
+function viewRoster(){
+  if (!S.roster) return `
+    <div class="card">
+      <h2>1. Load the roster</h2>
+      <div class="hint">Use the APC Roster Master (.xlsx). The Con Roster and Mnt Roster sheets are read; nothing leaves this browser.</div>
+      <div class="drop">
+        <div style="font-size:30px">📋</div>
+        <div style="margin:6px 0 12px">Choose the roster .xlsx file</div>
+        <input type="file" id="fi" accept=".xlsx">
+      </div>
+    </div>`;
+  const people = S.roster.sheets.reduce((n,s)=>n+s.people.length,0);
+  const projs = projectList().length;
+  return `
+    <div class="card">
+      <h2>Roster loaded</h2>
+      <div class="hint">${esc(S.roster.fileName)} · ${S.roster.sheets.map(s=>s.name+' ('+s.people.length+' rows)').join(' · ')}</div>
+      ${S.roster.warnings.map(w=>'<div class="warn">'+esc(w)+'</div>').join('')}
+      <div class="ok">${people} people across ${projs} projects.</div>
+      <div class="row"><button class="btn" id="next">Next: choose project →</button>
+      <button class="btn sec" id="reload">Load a different file</button></div>
+    </div>`;
+}
+
+function projectList(){
+  const set = new Set();
+  if (!S.roster) return [];
+  for (const sh of S.roster.sheets){
+    if (S.rosterType!=='both' && sh.type.toLowerCase()!==S.rosterType) continue;
+    for (const p of sh.people) set.add(p.project);
+  }
+  return [...set].sort();
+}
+
+function viewProject(){
+  const list = projectList();
+  return `
+    <div class="card">
+      <h2>2. Choose project(s)</h2>
+      <div class="hint">Pick one or more projects. Each day's sheet is built for the projects selected.</div>
+      <div class="opts" id="projs">${list.map(p=>'<div class="opt '+(S.projects.includes(p)?'on':'')+'" data-p="'+esc(p)+'">'+esc(p)+'</div>').join('')}</div>
+      <div class="row">
+        <button class="btn sec" id="back">← Back</button>
+        <button class="btn" id="next" ${S.projects.length?'':'disabled'}>Next →</button>
+      </div>
+    </div>`;
+}
+
+function viewOptions(){
+  const t = S.travel;
+  const chk = (k,label)=>'<label class="chk"><input type="checkbox" data-t="'+k+'" '+(t[k]?'checked':'')+'> '+label+'</label>';
+  return `
+    <div class="card">
+      <h2>3. Options</h2>
+      <div class="lbl">Roster</div>
+      <div class="opts">${optBtns('rosterType',S.rosterType,[['con','Construction'],['mnt','Maintenance'],['both','Both']])}</div>
+      <div class="lbl">Subcontractors</div>
+      <div class="opts">${optBtns('subs',S.subs,[['include','Include all'],['exclude','Exclude subs'],['only','Subs only']])}</div>
+      <div class="lbl">Output format</div>
+      <div class="opts">${optBtns('format',S.format,[['pdf','PDF'],['xlsx','Excel (.xlsx)'],['html','Print page (HTML)']])}</div>
+      <div class="lbl">Include these travel days on the sheet (off by default)</div>
+      ${chk('flyIn','Fly In')}${chk('flyInAM','Fly In AM')}${chk('flyOut','Fly Out')}${chk('flyOutPM','Fly Out PM')}${chk('driIn','Dri In')}${chk('driOut','Dri Out')}${chk('f2f','F2F')}
+      <div class="row"><button class="btn sec" id="back">← Back</button><button class="btn" id="next">Next →</button></div>
+    </div>`;
+}
+function optBtns(group, val, opts){ return opts.map(([v,l])=>'<div class="opt '+(v===val?'on':'')+'" data-g="'+group+'" data-v="'+v+'">'+l+'</div>').join(''); }
+
+function viewDates(){
+  return `
+    <div class="card">
+      <h2>4. Dates</h2>
+      <div class="hint">Single day, or a range of up to 14 days (dd/mm/yyyy).</div>
+      <div class="opts">${optBtns('mode',S.mode,[['single','Single day'],['range','Date range']])}</div>
+      <div class="lbl">${S.mode==='single'?'Date':'Start date'}</div>
+      <input type="text" id="sd" value="${esc(S.start)}" placeholder="dd/mm/yyyy">
+      ${S.mode==='range'?'<div class="lbl">End date</div><input type="text" id="ed" value="'+esc(S.end)+'" placeholder="dd/mm/yyyy">':''}
+      <div class="row"><button class="btn sec" id="back">← Back</button><button class="btn" id="next">Next →</button></div>
+    </div>`;
+}
+
+function buildDays(){
+  const start = parseDMY(S.start), end = S.mode==='single' ? start : parseDMY(S.end);
+  if (!start || !end) return { err:'Enter valid dates as dd/mm/yyyy.' };
+  if (end < start) return { err:'The end date is before the start date.' };
+  const n = Math.round((end-start)/86400000)+1;
+  if (n>14) return { err:'Maximum 14 days at a time.' };
+  const days = [];
+  for (let i=0;i<n;i++){
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate()+i);
+    const staff = [];
+    const seen = new Set();
+    const checks = [];
+    for (const pr of S.projects){
+      for (const st of staffFor(S.roster, pr, d, {...S, subs:S.subs})) {
+        const k = (st.fn+' '+st.sn).toLowerCase();
+        if (!seen.has(k)) { seen.add(k); staff.push({...st, project:pr}); }
+      }
+      checks.push({ project:pr, ...rosterCheck(S.roster, pr, d, {rosterType:S.rosterType}) });
+    }
+    staff.sort((a,b)=>(a.sn+' '+a.fn).toLowerCase().localeCompare((b.sn+' '+b.fn).toLowerCase()));
+    const pmList = staff.filter(s=>isPM(s.rl)).map(s=>s.fn+' '+s.sn);
+    const saList = staff.filter(s=>isSafety(s.rl)).map(s=>s.fn+' '+s.sn);
+    days.push({ date:d, label:longDate(d), staff, checks, pmSuggest: pmList[0]||'', saSuggest: saList[0]||'' });
+  }
+  return { days };
+}
+
+function viewReview(){
+  const r = buildDays();
+  if (r.err) { showErr(r.err); return `<div class="card"><div class="row"><button class="btn sec" id="back">← Back</button></div></div>`; }
+  S.days = r.days;
+  const first = S.days[0];
+  if (!S.pm) S.pm = first.pmSuggest;
+  if (!S.sa) S.sa = first.saSuggest;
+  const warn = [];
+  for (const d of S.days) for (const c of d.checks){
+    if (c.expected!=null && c.expected !== c.counted && c.expected !== c.counted + c.countedWithIn)
+      warn.push(longDate(d.date)+', '+c.project+': the roster TOTAL row says '+c.expected+' but the list has '+c.counted+' work-day people'+(c.countedWithIn?' (+'+c.countedWithIn+' fly-in)':'')+'. Check the roster before printing.');
+  }
+  return `
+    <div class="card">
+      <h2>5. Review</h2>
+      <div class="hint">Projects: ${S.projects.map(esc).join(', ')} · ${S.days.length} day${S.days.length>1?'s':''} · ${S.subs==='include'?'all staff':S.subs==='exclude'?'subs excluded':'subs only'} · ${S.rosterType==='both'?'both rosters':S.rosterType==='con'?'construction':'maintenance'}</div>
+      ${warn.length? warn.map(w=>'<div class="warn">'+esc(w)+'</div>').join('') : '<div class="ok">Roster TOTAL row matches the staff list for every day.</div>'}
+      <div class="lbl">Project Manager / Supervisor *</div>
+      <input type="text" id="pm" value="${esc(S.pm)}" placeholder="Enter name">
+      <div class="lbl">Safety Advisor *</div>
+      <input type="text" id="sa" value="${esc(S.sa)}" placeholder="Enter name">
+      ${S.days.map(d=>`<div class="day"><h3>${esc(d.label)} — ${d.staff.length} staff</h3><div>${d.staff.map(s=>'<span class="tag">'+esc(s.fn+' '+s.sn)+' <span>· '+esc(s.rl)+'</span></span>').join('')||'<span class="muted">No staff rostered on.</span>'}</div></div>`).join('')}
+      <div class="row"><button class="btn sec" id="back">← Back</button><button class="btn grn" id="gen">Generate sign-on sheet${S.days.length>1?'s':''}</button></div>
+    </div>`;
+}
+
+function viewGenerate(){
+  return `<div class="card"><h2>6. Generated</h2><div class="hint" id="genMsg">Working…</div>
+    <div class="row"><button class="btn sec" id="back">← Back to review</button><button class="btn sec" id="restart">Start over</button></div></div>`;
+}
+
+// ============ OUTPUT: FILE NAMES ============
+function fileBase(){
+  const a = S.days[0].date, b = S.days[S.days.length-1].date;
+  const f = d => String(d.getDate()).padStart(2,'0')+String(d.getMonth()+1).padStart(2,'0')+d.getFullYear();
+  return S.days.length>1 ? 'APC_Sign_On_Sheets_'+f(a)+'-'+f(b) : 'APC_Sign_On_Sheet_'+f(a);
+}
+function projectLabel(){ return S.projects.join(', '); }
+
+// ============ OUTPUT: PDF (same layout as the original generator) ============
+function drawPDFPage(doc, project, day, pm, sa, existing){
+  const W=210, M=7, R=W-M, CW=R-M;
+  const pr=[.04,.21,.14,.10,.13,.07,.08,.14,.09], ws=pr.map(p=>CW*p);
+  const cx=[M]; for (let i=0;i<8;i++) cx.push(cx[i]+ws[i]);
+  const OG=SIGN_OFF_ORANGE;
+  if (existing) doc.addPage();
+  let y=M;
+
+  doc.setFontSize(13); doc.setFont('helvetica','bold');
+  doc.text('APC Daily Prestart / Notes', W/2, y+5, {align:'center'});
+  y+=9;
+
+  const hf=[['Project',projectLabel()],['Date',longDate(day.date)],['Project Manager / Supervisor',pm],['Safety Advisor (s)',sa],['No Of Staff',String(day.staff.length)]];
+  hf.forEach(([lb,vl])=>{
+    doc.setLineWidth(0.3); doc.setDrawColor(0);
+    doc.rect(M,y,65,6.5); doc.rect(M+65,y,CW-65,6.5);
+    doc.setFontSize(10); doc.setFont('helvetica','bold'); doc.text(lb,M+2,y+4.5);
+    doc.setFontSize(12); doc.text(vl,M+68,y+4.5);
+    y+=6.5;
+  });
+
+  doc.setLineWidth(0.3);
+  doc.setFillColor(...OG); doc.rect(M,y,CW,5,'FD');
+  doc.setFontSize(7); doc.setFont('helvetica','normal'); doc.setTextColor(0);
+  doc.text('PERSONS PRESENT - I acknowledge and understand any site specific hazards and control measures that may affect me', W/2, y+3.5, {align:'center'});
+  y+=5;
+  doc.setFillColor(...OG); doc.rect(M,y,CW*0.52,5,'FD'); doc.rect(M+CW*0.52,y,CW*0.48,5,'FD');
+  doc.setFontSize(6.5);
+  doc.text('*I declare that I am fit for work and free of injury or illness (Sign On)', M+CW*0.26, y+3.5, {align:'center'});
+  doc.text('*I declare that I am free from injury or illness (Sign Off)', M+CW*0.52+CW*0.24, y+3.5, {align:'center'});
+  y+=5;
+
+  const hd=['No.','Name','Signature\nStart','Phone','Position','BAC#','BAC\nResult','Signature\nOff','Time\nSign Off'];
+  const hh=8;
+  function headerRow(){
+    doc.setLineWidth(0.4);
+    for (let i=0;i<9;i++){
+      doc.rect(cx[i],y,ws[i],hh);
+      doc.setFontSize(7); doc.setFont('helvetica','bold');
+      const lines=hd[i].split('\n'), ly=lines.length===1?y+hh/2+1:y+hh/2-1;
+      lines.forEach((l,j)=>doc.text(l,cx[i]+ws[i]/2,ly+j*3,{align:'center'}));
+    }
+    y+=hh;
+  }
+  headerRow();
+
+  const rh=7.5, pageBot=297-8;
+  const minRows = day.staff.length + 6;
+  for (let i=0;i<minRows;i++){
+    if (y+rh>pageBot){ doc.addPage(); y=M; headerRow(); }
+    const s = day.staff[i];
+    doc.setLineWidth(0.3);
+    for (let k=0;k<9;k++) doc.rect(cx[k],y,ws[k],rh);
+    doc.setFont('helvetica','bold'); doc.setFontSize(8);
+    doc.text(String(i+1), cx[0]+ws[0]/2, y+rh/2+1, {align:'center'});
+    if (s){
+      doc.setFont('helvetica','normal'); doc.setFontSize(8);
+      doc.text(s.fn+' '+s.sn, cx[1]+ws[1]/2, y+rh/2+1, {align:'center'});
+      doc.setFontSize(6.5);
+      doc.text(s.ph||'', cx[3]+ws[3]/2, y+rh/2+1, {align:'center'});
+      doc.setFontSize(5.5);
+      const pl = doc.splitTextToSize(s.rl||'', ws[4]-2);
+      const pty = pl.length===1 ? y+rh/2+1 : y+rh/2-0.5;
+      pl.forEach((l,j)=>doc.text(l, cx[4]+ws[4]/2, pty+j*2.5, {align:'center'}));
+    }
+    y+=rh;
+  }
+
+  // Hydro / AOD test section (3 blank lines), then incident section (5 blank lines)
+  if (y+6+rh*3+4>pageBot){ doc.addPage(); y=M; }
+  y+=2; doc.setLineWidth(0.3); doc.setFillColor(220,220,220);
+  const tx0=cx[0], tx1=cx[1], tx2=cx[1]+ws[1], tx6=cx[6], tx7=cx[7], tx8=cx[8];
+  doc.rect(tx0,y,ws[0],6,'FD'); doc.rect(tx1,y,ws[1],6,'FD'); doc.rect(tx2,y,tx6-tx2,6,'FD'); doc.rect(tx6,y,ws[6],6,'FD'); doc.rect(tx7,y,ws[7],6,'FD'); doc.rect(tx8,y,ws[8],6,'FD');
+  doc.setFontSize(7); doc.setFont('helvetica','bold'); doc.setTextColor(0);
+  doc.text('Ser',tx0+ws[0]/2,y+4,{align:'center'});
+  doc.text('Name',tx1+ws[1]/2,y+4,{align:'center'});
+  doc.text('Test Type - Hydro / AOD',(tx2+tx6)/2,y+4,{align:'center'});
+  doc.text('Test Result',tx6+ws[6]/2,y+4,{align:'center'});
+  doc.text('Retest',tx7+ws[7]/2,y+4,{align:'center'});
+  doc.text('Retest',tx8+ws[8]/2,y+4,{align:'center'});
+  y+=6;
+  for (let i=0;i<3;i++){
+    doc.rect(tx0,y,ws[0],rh); doc.rect(tx1,y,ws[1],rh); doc.rect(tx2,y,tx6-tx2,rh); doc.rect(tx6,y,ws[6],rh); doc.rect(tx7,y,ws[7],rh); doc.rect(tx8,y,ws[8],rh);
+    doc.setFontSize(8); doc.setFont('helvetica','bold'); doc.text(String(i+1),tx0+ws[0]/2,y+rh/2+1,{align:'center'});
+    y+=rh;
+  }
+
+  if (y+6+6+rh*5+4>pageBot){ doc.addPage(); y=M; }
+  y+=2;
+  doc.setFillColor(255,230,230); doc.setTextColor(238,0,0);
+  doc.rect(M,y,CW,6,'FD'); doc.setFontSize(9); doc.setFont('helvetica','bold');
+  doc.text('APC Incident Notifications',W/2,y+4,{align:'center'}); y+=6;
+  const ix0=cx[0], ix2=cx[2], ix7=cx[7], ixR=cx[8]+ws[8];
+  doc.rect(ix0,y,cx[2]-ix0,6,'FD'); doc.rect(ix2,y,ix7-ix2,6,'FD'); doc.rect(ix7,y,ixR-ix7,6,'FD');
+  doc.setFontSize(7);
+  doc.text('Project',(ix0+ix2)/2,y+4,{align:'center'});
+  doc.text('Title',(ix2+ix7)/2,y+4,{align:'center'});
+  doc.text('Reference Number',(ix7+ixR)/2,y+4,{align:'center'});
+  y+=6;
+  for (let i=0;i<5;i++){
+    doc.rect(ix0,y,cx[2]-ix0,rh); doc.rect(ix2,y,ix7-ix2,rh); doc.rect(ix7,y,ixR-ix7,rh);
+    doc.setFontSize(8); doc.text(String(i+1),(ix0+ix2)/2,y+rh/2+1,{align:'center'}); y+=rh;
+  }
+  doc.setTextColor(0);
+  return doc;
+}
+
+// ============ OUTPUT: EXCEL ============
+function buildXlsx(){
+  const wb = XLSX.utils.book_new();
+  S.days.forEach(day=>{
+    const rows = [];
+    rows.push(['APC Daily Prestart / Notes']);
+    rows.push(['Project', projectLabel()]);
+    rows.push(['Date', longDate(day.date)]);
+    rows.push(['Project Manager / Supervisor', S.pm]);
+    rows.push(['Safety Advisor (s)', S.sa]);
+    rows.push(['No Of Staff', day.staff.length]);
+    rows.push([]);
+    rows.push(['PERSONS PRESENT - I acknowledge and understand any site specific hazards and control measures that may affect me']);
+    rows.push(['No.','Name','Signature Start','Phone','Position','BAC#','BAC Result','Signature Off','Time Sign Off']);
+    const n = Math.max(day.staff.length+6, 20);
+    for (let i=0;i<n;i++){
+      const s = day.staff[i];
+      rows.push([i+1, s?s.fn+' '+s.sn:'', '', s?s.ph:'', s?s.rl:'', '', '', '', '']);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{wch:6},{wch:28},{wch:14},{wch:14},{wch:24},{wch:9},{wch:10},{wch:14},{wch:12}];
+    ws['!merges'] = [{s:{r:0,c:0},e:{r:0,c:8}},{s:{r:7,c:0},e:{r:7,c:8}}];
+    XLSX.utils.book_append_sheet(wb, ws, String(day.date.getDate()).padStart(2,'0')+'-'+String(day.date.getMonth()+1).padStart(2,'0'));
+  });
+  return wb;
+}
+
+// ============ OUTPUT: PRINT PAGE ============
+function buildPrintHTML(){
+  const pages = S.days.map(day=>{
+    const n = Math.max(day.staff.length+6, 20);
+    let rows='';
+    for (let i=0;i<n;i++){
+      const s=day.staff[i];
+      rows += '<tr><td class="c">'+(i+1)+'</td><td>'+(s?esc(s.fn+' '+s.sn):'')+'</td><td></td><td>'+(s?esc(s.ph):'')+'</td><td>'+(s?esc(s.rl):'')+'</td><td></td><td></td><td></td><td></td></tr>';
+    }
+    return `<section class="page">
+      <h1>APC Daily Prestart / Notes</h1>
+      <table class="hdr">
+        <tr><th>Project</th><td>${esc(projectLabel())}</td></tr>
+        <tr><th>Date</th><td>${esc(longDate(day.date))}</td></tr>
+        <tr><th>Project Manager / Supervisor</th><td>${esc(S.pm)}</td></tr>
+        <tr><th>Safety Advisor (s)</th><td>${esc(S.sa)}</td></tr>
+        <tr><th>No Of Staff</th><td>${day.staff.length}</td></tr>
+      </table>
+      <div class="orange">PERSONS PRESENT - I acknowledge and understand any site specific hazards and control measures that may affect me</div>
+      <div class="orange2"><span>*I declare that I am fit for work and free of injury or illness (Sign On)</span><span>*I declare that I am free from injury or illness (Sign Off)</span></div>
+      <table class="sign"><thead><tr><th>No.</th><th>Name</th><th>Signature Start</th><th>Phone</th><th>Position</th><th>BAC#</th><th>BAC Result</th><th>Signature Off</th><th>Time Sign Off</th></tr></thead><tbody>${rows}</tbody></table>
+    </section>`;
+  }).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${fileBase()}</title><style>
+    @page{size:A4 portrait;margin:8mm}
+    body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:0}
+    .page{page-break-after:always}
+    h1{font-size:14px;text-align:center;margin:0 0 6px}
+    table{border-collapse:collapse;width:100%}
+    .hdr th{width:34%;text-align:left;font-size:11px;border:1px solid #000;padding:3px 5px}
+    .hdr td{font-size:13px;font-weight:bold;border:1px solid #000;padding:3px 6px}
+    .orange{background:#e6b17d;border:1px solid #000;text-align:center;font-size:9px;padding:3px;margin-top:6px}
+    .orange2{display:flex;border:1px solid #000;border-top:0;font-size:8.5px;background:#e6b17d}
+    .orange2 span{flex:1;text-align:center;padding:3px}
+    .sign th,.sign td{border:1px solid #000;font-size:9px;padding:0 3px;height:22px}
+    .sign th{background:#f3f3f3;height:auto;padding:3px}
+    .c{text-align:center;font-weight:bold}
+    .sign td:first-child{width:4%} .sign td:nth-child(2){width:21%}
+  </style></head><body>${pages}<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script></body></html>`;
+}
+
+// ============ GENERATE ============
+function generate(){
+  const msg = document.getElementById('genMsg');
+  try {
+    if (S.format==='pdf'){
+      let doc=null;
+      S.days.forEach((day,i)=>{ doc = drawPDFPage(doc || new window.jspdf.jsPDF({orientation:'portrait',unit:'mm',format:'a4'}), projectLabel(), day, S.pm, S.sa, i>0); });
+      doc.save(fileBase()+'.pdf');
+      msg.innerHTML = '<div class="ok">PDF downloaded: '+esc(fileBase())+'.pdf</div>';
+    } else if (S.format==='xlsx'){
+      XLSX.writeFile(buildXlsx(), fileBase()+'.xlsx');
+      msg.innerHTML = '<div class="ok">Excel downloaded: '+esc(fileBase())+'.xlsx</div>';
+    } else {
+      const blob = new Blob([buildPrintHTML()], {type:'text/html'});
+      const url = URL.createObjectURL(blob);
+      const w = window.open(url, '_blank');
+      msg.innerHTML = w ? '<div class="ok">Print page opened in a new tab. Use Ctrl+P, single-sided.</div>' : '<div class="err">Pop-up blocked. Allow pop-ups for this page and try again.</div>';
+    }
+  } catch(e){ msg.innerHTML = '<div class="err">Failed: '+esc(e.message)+'</div>'; }
+}
+
+// ============ EVENTS ============
+function wire(){
+  const $ = id => document.getElementById(id);
+  const on = (id, fn) => { const el=$(id); if (el) el.onclick = fn; };
+  on('back', ()=>{ if (S.step===6) go(5); else go(S.step-1); });
+  on('next', ()=>go(S.step+1));
+  on('reload', ()=>{ S.roster=null; S.projects=[]; go(1); });
+  on('gen', ()=>{ S.pm=$('pm').value.trim(); S.sa=$('sa').value.trim(); if(!S.pm||!S.sa){ showErr('Enter the Project Manager / Supervisor and Safety Advisor names.'); return; } showErr(''); go(6); setTimeout(generate,0); });
+  on('restart', ()=>{ S.roster=null; S.projects=[]; S.pm=''; S.sa=''; S.days=null; go(1); });
+  const fi = $('fi'); if (fi) fi.onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const buf = await f.arrayBuffer();
+      const wb = XLSX.read(buf, {type:'array'});
+      S.roster = parseRosterWorkbook(wb, f.name);
+      S.projects = []; render();
+    } catch(err){ showErr('Could not read that file: '+err.message); }
+  };
+  document.querySelectorAll('#projs .opt').forEach(el=>el.onclick=()=>{
+    const p=el.dataset.p, i=S.projects.indexOf(p);
+    if (i>=0) S.projects.splice(i,1); else S.projects.push(p);
+    S.projects.sort(); render();
+  });
+  document.querySelectorAll('.opt[data-g]').forEach(el=>el.onclick=()=>{
+    const g=el.dataset.g, v=el.dataset.v;
+    if (g==='rosterType'){ S.rosterType=v; S.projects=S.projects.filter(p=>projectList().includes(p)); }
+    else if (g==='subs') S.subs=v;
+    else if (g==='format') S.format=v;
+    else if (g==='mode') S.mode=v;
+    render();
+  });
+  document.querySelectorAll('input[data-t]').forEach(el=>el.onchange=()=>{ S.travel[el.dataset.t]=el.checked; });
+  const sd=$('sd'); if (sd) sd.oninput=()=>{ S.start=sd.value; };
+  const ed=$('ed'); if (ed) ed.oninput=()=>{ S.end=ed.value; };
+}
+
+render();
+</script>
+</body>
+</html>
