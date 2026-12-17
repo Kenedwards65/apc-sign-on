@@ -4,6 +4,7 @@ Rebuild of the GitHub Pages "APC Roster Analyser" sign-on generator
 (https://kenedwards65.github.io/apc-roster/), same daily sign-on sheet layout.
 
 ## Use
+0. The first screen asks what to run: Sign-on sheets, or one of the reports. Reports can cover up to 12 months (presets: 2 weeks, 1 month, 3 months, 6 months, 12 months); sign-on sheets are limited to 14 days.
 1. Open `index.html` in Edge or Chrome (online, for the PDF/Excel libraries).
 2. Load `APC Roster Master*.xlsx`. The Con Roster and Mnt Roster sheets are read
    by name pattern, so new roster files work without code changes.

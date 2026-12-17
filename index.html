@@ -81,7 +81,7 @@ const SIGN_OFF_ORANGE = [230,177,125];
 const IGNORE_SHEET = /sub|leave|cycle|template|rehire|onboard|hidden|matrix|legend|insight|analysis|pip|sheet3|currently/i;
 
 const S = {
-  app: 'signon',         // signon | reports
+  app: null,             // null (entry screen) | signon | individual | workforce | hours | trade | fatigue
   step: 1,
   roster: null,          // parsed roster: {fileName, sheets:[{name,type,people,dates,totals}], warnings:[]}
   projects: [],          // selected project codes
@@ -270,7 +270,12 @@ function go(n){ S.step=n; showErr(''); render(); }
 
 function render(){
   renderModes();
-  if (S.app==='reports' && S.roster) { renderReports(); return; }
+  if (S.app===null){ document.getElementById('steps').innerHTML=''; document.getElementById('app').innerHTML=entryView(); return; }
+  if (S.app!=='signon'){
+    document.getElementById('steps').innerHTML='';
+    if (S.roster){ renderReports(); return; }
+    document.getElementById('app').innerHTML=viewRoster(); wire(); return;
+  }
   renderSteps();
   const app = document.getElementById('app');
   if (S.step===1) app.innerHTML = viewRoster();
@@ -633,7 +638,7 @@ function wire(){
   const $ = id => document.getElementById(id);
   const on = (id, fn) => { const el=$(id); if (el) el.onclick = fn; };
   on('back', ()=>{ if (S.step===6) go(5); else go(S.step-1); });
-  on('next', ()=>go(S.step+1));
+  on('next', ()=>{ if (S.app!=='signon'){ R.rstep='select'; render(); } else go(S.step+1); });
   on('reload', ()=>{ S.roster=null; S.projects=[]; go(1); });
   on('gen', ()=>{ S.pm=$('pm').value.trim(); S.sa=$('sa').value.trim(); if(!S.pm||!S.sa){ showErr('Enter the Project Manager / Supervisor and Safety Advisor names.'); return; } showErr(''); go(6); setTimeout(generate,0); });
   on('restart', ()=>{ S.roster=null; S.projects=[]; S.pm=''; S.sa=''; S.days=null; go(1); });
@@ -643,7 +648,7 @@ function wire(){
       const buf = await f.arrayBuffer();
       const wb = XLSX.read(buf, {type:'array'});
       S.roster = parseRosterWorkbook(wb, f.name);
-      S.projects = []; render();
+      S.projects = []; R.rstep = 'select'; render();
     } catch(err){ showErr('Could not read that file: '+err.message); }
   };
   document.querySelectorAll('#projs .opt').forEach(el=>el.onclick=()=>{
@@ -906,8 +911,13 @@ function repFatigue(pool){
 
 function repRun(){
   R.err='';
+  // Read the date boxes directly so a typed date is used even before the box loses focus.
+  const f=document.getElementById('repFrom'), t=document.getElementById('repTo');
+  if (f) R.from=f.value; if (t) R.to=t.value;
   if (!R.from || !R.to){ R.err='Choose a start and end date.'; render(); return; }
   if (R.to < R.from){ R.err='The end date is before the start date.'; render(); return; }
+  const span=Math.round((new Date(R.to+'T00:00:00')-new Date(R.from+'T00:00:00'))/86400000)+1;
+  if (span>366){ R.err='Reports can cover up to 12 months at a time. Shorten the range.'; render(); return; }
   const pool=repPool();
   const dates=repDates(R.from, R.to);
   let res;
@@ -922,15 +932,32 @@ function repRun(){
 // ---- screens ----
 function renderModes(){
   const el=document.getElementById('modes');
-  if (!S.roster){ el.innerHTML=''; return; }
-  el.innerHTML = `<div class="opts" style="margin-bottom:12px"><div class="opt ${S.app==='signon'?'on':''}" onclick="setApp('signon')">Sign-on sheets</div><div class="opt ${S.app==='reports'?'on':''}" onclick="setApp('reports')">Reports</div></div>`;
+  if (S.app===null){ el.innerHTML=''; return; }
+  el.innerHTML = `<div class="opts" style="margin-bottom:12px"><div class="opt" onclick="goHome()">← Home (choose report)</div></div>`;
 }
-function setApp(a){ S.app=a; if (a==='reports'){ R.rstep='menu'; R.result=null; } render(); }
+function goHome(){ S.app=null; R.result=null; R.err=''; render(); }
+// Entry screen: pick a sign-on sheet or a report first; the roster loads after.
+const ENTRY = [
+  ['signon','Sign-on sheets','Daily sign-on sheets, one page per day. Normally a week or two at a time.'],
+];
+function entryView(){
+  const cards = ENTRY.concat(REPORTS).map(([k,t,d])=>`<button class="rcard" onclick="pickMode('${k}')"><b>${t}</b><span>${d}</span></button>`).join('');
+  return `<div class="card"><h2>What do you want to run?</h2><div class="hint">Sign-on sheets take a day to two weeks. Reports (fatigue, personal roster, hours and so on) can cover months.</div>${cards}</div>`;
+}
+function pickMode(m){
+  R.err=''; R.result=null;
+  if (m==='signon'){ S.app='signon'; S.step=1; }
+  else {
+    S.app=m; R.type=m; R.projects=[]; R.project=''; R.people=[]; R.trades=[]; R.rstep='select';
+    if (!R.from){ R.to=isoOf(new Date()); R.from=isoOf(new Date(Date.now()-29*86400000)); }
+  }
+  render();
+}
 function renderReports(){
   document.getElementById('steps').innerHTML='';
   const app=document.getElementById('app');
-  if (R.rstep==='menu') app.innerHTML=repMenu();
-  else if (R.rstep==='select') app.innerHTML=repSelect();
+  if (R.rstep==='menu') R.rstep='select';
+  if (R.rstep==='select') app.innerHTML=repSelect();
   else if (R.rstep==='dates') app.innerHTML=repDatesView();
   else if (R.rstep==='result') app.innerHTML=repResultView();
   const sel=document.getElementById('repPeople'); if (sel) sel.onchange=()=>{ R.people=[...sel.selectedOptions].map(o=>o.value); };
@@ -979,21 +1006,30 @@ function repSelect(){
     body = (isInd ? R.projects.length : R.project) ? `<div class="lbl">People (none picked = everyone${isInd?' in the chosen projects':''})</div><select id="repPeople" multiple>${names.map(n=>`<option value="${esc(n)}" ${R.people.includes(n)?'selected':''}>${esc(n)}</option>`).join('')}</select>` : '';
   }
   const ok = isFat ? true : (isInd ? R.projects.length>0 : !!R.project);
-  const title = isInd ? 'Choose projects (one or more)' : isFat ? 'Choose project' : 'Choose project';
+  const title = isInd ? 'Choose projects (one or more)' : 'Choose project';
+  const rosterChips = ['both','con','mnt'].map(v=>`<div class="opt ${R.roster===v?'on':''}" onclick="setRep('roster','${v}')">${v==='both'?'Both rosters':v==='con'?'Construction':'Maintenance'}</div>`).join('');
   return `<div class="card"><h2>${esc(REPORTS.find(r=>r[0]===R.type)[1])}</h2>
-    <div class="hint">${title}</div>
+    <div class="lbl">Roster</div><div class="opts">${rosterChips}</div>
+    <div class="lbl">${title}</div>
     <div class="opts">${chips}</div>
     ${body}
-    <div class="row"><button class="btn sec" onclick="R.rstep='menu';render()">← Reports</button><button class="btn" ${ok?'':'disabled'} onclick="R.rstep='dates';render()">Next →</button></div></div>`;
+    <div class="row"><button class="btn sec" onclick="goHome()">← Home</button><button class="btn" ${ok?'':'disabled'} onclick="R.rstep='dates';render()">Next →</button></div></div>`;
 }
 function repSetFatProj(p){ R.fatProj=p; render(); }
+const PRESETS = [[14,'2 weeks'],[30,'1 month'],[91,'3 months'],[182,'6 months'],[365,'12 months']];
+function repPreset(days){
+  R.to=isoOf(new Date()); R.from=isoOf(new Date(Date.now()-(days-1)*86400000)); R.err=''; render();
+}
 function repDatesView(){
-  const isRange = true;
+  if (!R.from || !R.to){ R.to=isoOf(new Date()); R.from=isoOf(new Date(Date.now()-29*86400000)); }
+  const span = Math.round((new Date(R.to+'T00:00:00')-new Date(R.from+'T00:00:00'))/86400000)+1;
   return `<div class="card"><h2>${esc(REPORTS.find(r=>r[0]===R.type)[1])}</h2>
-    <div class="hint">Choose the date range${R.type==='fatigue'?' (the check looks back 60 days before the start to catch runs already under way)':''}.</div>
+    <div class="hint">Reports can cover up to 12 months. ${R.type==='fatigue'?'The check also looks back 60 days before the start date so runs already under way are caught.':''}</div>
+    <div class="opts" style="margin-bottom:10px">${PRESETS.map(([n,l])=>`<div class="opt" onclick="repPreset(${n})">${l}</div>`).join('')}</div>
     ${R.err?'<div class="err">'+esc(R.err)+'</div>':''}
     <div class="lbl">From</div><input type="date" id="repFrom" value="${esc(R.from)}">
     <div class="lbl">To</div><input type="date" id="repTo" value="${esc(R.to)}">
+    <div class="muted" style="margin-top:6px;font-size:12px">${span>0?span+' days selected':''}</div>
     ${(R.type==='hours'||R.type==='trade') ? `<div class="lbl">Output</div><div class="opts">
       <div class="opt ${R.out==='total'?'on':''}" onclick="setRep('out','total')">Period total</div>
       <div class="opt ${R.out==='daily'?'on':''}" onclick="setRep('out','daily')">Day by day</div></div>` : ''}
@@ -1021,7 +1057,7 @@ function repResultView(){
     ${r.empty?'<div class="ok">'+esc(r.empty)+'</div>':''}
     <div class="tblwrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
     <div class="row"><button class="btn sec" onclick="R.rstep='select';R.result=null;render()">← Change options</button>
-      <button class="btn sec" onclick="R.rstep='menu';R.result=null;render()">← Reports</button>
+      <button class="btn sec" onclick="goHome()">← Home</button>
       <button class="btn" onclick="repExport('xlsx')">Excel</button><button class="btn sec" onclick="repExport('csv')">CSV</button><button class="btn sec" onclick="repExport('pdf')">PDF</button></div></div>`;
 }
 function repExport(kind){
