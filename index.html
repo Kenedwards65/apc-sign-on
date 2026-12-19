@@ -735,8 +735,11 @@ const cellWork = (v)=>classifyDay(v).type==='work';
 
 function repIndividual(pool, dates){
   const map={};
+  // Pick people across all the chosen projects, so a name picked for one project
+  // doesn't pull in everyone on another project that doesn't have that person.
+  const chosen=repChosen([...new Set(pool.filter(q=>R.projects.includes(q.project)).map(q=>q.name))]);
   R.projects.forEach(proj=>{
-    pool.filter(p=>p.project===proj && repChosen(pool.filter(q=>q.project===proj).map(q=>q.name)).includes(p.name)).forEach(p=>{
+    pool.filter(p=>p.project===proj && chosen.includes(p.name)).forEach(p=>{
       if (!map[p.name]) map[p.name]={name:p.name, role:p.role, projects:[], days:{}};
       const m=map[p.name];
       if (!m.projects.includes(proj)) m.projects.push(proj);
